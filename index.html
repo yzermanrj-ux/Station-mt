@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tableau de bord ESP32</title>
+  <title>Station météo</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
   <style>
     :root { --bg:#0f172a; --carte:#1e293b; --texte:#e2e8f0; --gris:#94a3b8; --temp:#f97316; --hum:#38bdf8; }
@@ -25,7 +25,7 @@
 </head>
 <body>
   <header>
-    <h1>📡 Tableau de bord ESP32</h1>
+    <h1>📡 Station météo</h1>
     <div class="statut"><span id="point" class="point"></span><span id="etat">Connexion…</span></div>
   </header>
 
@@ -51,9 +51,11 @@
   </div>
 
   <script>
-    // ====== CONFIGURATION : l'URL de votre base Firebase, sans "/" à la fin ======
-    const DATABASE_URL = "https://station-meteo-70b8a-default-rtdb.firebaseio.com/";
+    // ====== CONFIGURATION : l'URL de votre base Firebase, SANS "/" à la fin ======
+    const DATABASE_URL = "https://station-meteo-70b8a-default-rtdb.firebaseio.com";
     const NB_POINTS = 30;
+    // L'ESP8266 envoie une mesure par minute : alerte si rien depuis 3 minutes
+    const SEUIL_ALERTE_S = 180;
     // ==============================================================================
 
     const $ = (id) => document.getElementById(id);
@@ -84,11 +86,13 @@
     fluxActuel.addEventListener("put", majActuel);
     fluxActuel.addEventListener("patch", majActuel);
 
-    // Affiche "il y a X s" pour voir si l'ESP32 envoie toujours
+    // Affiche "il y a X s" pour voir si l'ESP8266 envoie toujours
     setInterval(() => {
       if (!derniereMesure) return;
       const s = Math.round((Date.now() - derniereMesure) / 1000);
-      $("maj").textContent = s < 60 ? `il y a ${s} s` : `⚠️ aucune donnée depuis ${Math.round(s / 60)} min`;
+      if (s < 60) $("maj").textContent = `il y a ${s} s`;
+      else if (s < SEUIL_ALERTE_S) $("maj").textContent = `il y a ${Math.round(s / 60)} min`;
+      else $("maj").textContent = `⚠️ aucune donnée depuis ${Math.round(s / 60)} min`;
     }, 1000);
 
     // ---------- Historique + graphique ----------
@@ -115,7 +119,7 @@
     let historique = {};
     function dessiner() {
       const cles = Object.keys(historique).sort().slice(-NB_POINTS);
-      const points = cles.map(k => historique[k]).filter(Boolean);
+      const points = cles.map(k => historique[k]);
       graphique.data.labels = points.map(p => p.t ? new Date(p.t).toLocaleTimeString("fr-FR") : "");
       graphique.data.datasets[0].data = points.map(p => p.temperature);
       graphique.data.datasets[1].data = points.map(p => p.humidite);
@@ -127,8 +131,14 @@
     function majHisto(e) {
       const { path, data } = JSON.parse(e.data);
       if (path === "/") historique = data || {};
-      else historique[path.slice(1).split("/")[0]] = data;
-      // garde seulement les derniers points en mémoire
+      else {
+        const cle = path.slice(1).split("/")[0];
+        if (data === null && path.slice(1).indexOf("/") === -1) delete historique[cle];
+        else if (path.slice(1).indexOf("/") === -1) historique[cle] = data;
+        else historique[cle] = { ...(historique[cle] || {}), [path.split("/")[2]]: data };
+      }
+      // enlève les entrées vides et garde seulement les derniers points en mémoire
+      Object.keys(historique).forEach(k => { if (!historique[k]) delete historique[k]; });
       const cles = Object.keys(historique).sort();
       cles.slice(0, -NB_POINTS).forEach(k => delete historique[k]);
       dessiner();

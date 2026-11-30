@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tableau de bord ESP32</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+  <style>
+    :root { --bg:#0f172a; --carte:#1e293b; --texte:#e2e8f0; --gris:#94a3b8; --temp:#f97316; --hum:#38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--texte); padding:24px; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
+    h1 { margin:0; font-size:1.5rem; }
+    .statut { font-size:.9rem; color:var(--gris); display:flex; align-items:center; gap:8px; }
+    .point { width:10px; height:10px; border-radius:50%; background:#ef4444; }
+    .point.ok { background:#22c55e; }
+    .grille { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:16px; margin-bottom:24px; }
+    .carte { background:var(--carte); border-radius:14px; padding:20px; }
+    .label { color:var(--gris); font-size:.9rem; }
+    .valeur { font-size:2.6rem; font-weight:700; margin-top:6px; }
+    .unite { font-size:1.2rem; color:var(--gris); font-weight:400; }
+    #maj { color:var(--gris); font-size:.85rem; margin-top:8px; }
+    canvas { max-height:320px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📡 Tableau de bord ESP32</h1>
+    <div class="statut"><span id="point" class="point"></span><span id="etat">Connexion…</span></div>
+  </header>
+
+  <div class="grille">
+    <div class="carte">
+      <div class="label">🌡️ Température</div>
+      <div class="valeur" style="color:var(--temp)"><span id="temp">--</span> <span class="unite">°C</span></div>
+    </div>
+    <div class="carte">
+      <div class="label">💧 Humidité</div>
+      <div class="valeur" style="color:var(--hum)"><span id="hum">--</span> <span class="unite">%</span></div>
+    </div>
+    <div class="carte">
+      <div class="label">🕒 Dernière mesure</div>
+      <div class="valeur" style="font-size:1.6rem" id="heure">--</div>
+      <div id="maj"></div>
+    </div>
+  </div>
+
+  <div class="carte">
+    <div class="label" style="margin-bottom:12px">Historique (30 dernières mesures)</div>
+    <canvas id="graphique"></canvas>
+  </div>
+
+  <script>
+    // ====== CONFIGURATION : l'URL de votre base Firebase, sans "/" à la fin ======
+    const DATABASE_URL = "https://VOTRE-PROJET-default-rtdb.firebaseio.com";
+    const NB_POINTS = 30;
+    // ==============================================================================
+
+    const $ = (id) => document.getElementById(id);
+    let derniereMesure = null;
+
+    function setConnecte(ok) {
+      $("point").classList.toggle("ok", ok);
+      $("etat").textContent = ok ? "En ligne (temps réel)" : "Déconnecté, reconnexion…";
+    }
+
+    // ---------- Valeur actuelle (temps réel via Server-Sent Events) ----------
+    let actuel = {};
+    const fluxActuel = new EventSource(`${DATABASE_URL}/capteurs/actuel.json`);
+    fluxActuel.onopen = () => setConnecte(true);
+    fluxActuel.onerror = () => setConnecte(false);
+
+    function majActuel(e) {
+      const { path, data } = JSON.parse(e.data);
+      if (path === "/") actuel = data || {};
+      else actuel[path.slice(1)] = data;
+      if (actuel.temperature != null) $("temp").textContent = Number(actuel.temperature).toFixed(1);
+      if (actuel.humidite != null) $("hum").textContent = Number(actuel.humidite).toFixed(1);
+      if (actuel.t) {
+        derniereMesure = actuel.t;
+        $("heure").textContent = new Date(actuel.t).toLocaleTimeString("fr-FR");
+      }
+    }
+    fluxActuel.addEventListener("put", majActuel);
+    fluxActuel.addEventListener("patch", majActuel);
+
+    // Affiche "il y a X s" pour voir si l'ESP32 envoie toujours
+    setInterval(() => {
+      if (!derniereMesure) return;
+      const s = Math.round((Date.now() - derniereMesure) / 1000);
+      $("maj").textContent = s < 60 ? `il y a ${s} s` : `⚠️ aucune donnée depuis ${Math.round(s / 60)} min`;
+    }, 1000);
+
+    // ---------- Historique + graphique ----------
+    const graphique = new Chart($("graphique"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "Température (°C)", data: [], borderColor: "#f97316", tension: .3, yAxisID: "y" },
+          { label: "Humidité (%)", data: [], borderColor: "#38bdf8", tension: .3, yAxisID: "y1" }
+        ]
+      },
+      options: {
+        animation: false,
+        plugins: { legend: { labels: { color: "#e2e8f0" } } },
+        scales: {
+          x:  { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+          y:  { position: "left",  ticks: { color: "#f97316" }, grid: { color: "#334155" } },
+          y1: { position: "right", ticks: { color: "#38bdf8" }, grid: { drawOnChartArea: false } }
+        }
+      }
+    });
+
+    let historique = {};
+    function dessiner() {
+      const cles = Object.keys(historique).sort().slice(-NB_POINTS);
+      const points = cles.map(k => historique[k]).filter(Boolean);
+      graphique.data.labels = points.map(p => p.t ? new Date(p.t).toLocaleTimeString("fr-FR") : "");
+      graphique.data.datasets[0].data = points.map(p => p.temperature);
+      graphique.data.datasets[1].data = points.map(p => p.humidite);
+      graphique.update();
+    }
+
+    const requete = `orderBy=${encodeURIComponent('"$key"')}&limitToLast=${NB_POINTS}`;
+    const fluxHisto = new EventSource(`${DATABASE_URL}/capteurs/historique.json?${requete}`);
+    function majHisto(e) {
+      const { path, data } = JSON.parse(e.data);
+      if (path === "/") historique = data || {};
+      else historique[path.slice(1).split("/")[0]] = data;
+      // garde seulement les derniers points en mémoire
+      const cles = Object.keys(historique).sort();
+      cles.slice(0, -NB_POINTS).forEach(k => delete historique[k]);
+      dessiner();
+    }
+    fluxHisto.addEventListener("put", majHisto);
+    fluxHisto.addEventListener("patch", majHisto);
+  </script>
+</body>
+</html>

@@ -219,36 +219,35 @@
     <footer>ESP8266 • Firebase Realtime Database • Vercel</footer>
   </div>
 
-  <script type="module">
-    import { initializeApp } from "https://gstatic.com";
-    import { getDatabase, ref, onValue, query, orderByChild, startAt, endAt, get } from "https://gstatic.com";
-
+  <script>
     // =========================================================================
     // REMPLACEZ PAR L'URL EXACTE DE VOTRE FIREBASE REALTIME DATABASE
-    // (ex: "https://firebasedatabase.app" ou ".firebaseio.com")
+    // (SANS "/" à la fin - ex: "https://firebasedatabase.app")
     // =========================================================================
-    const firebaseConfig = {
-      databaseURL: "https://station-meteo-70b8a-default-rtdb.firebaseio.com/"
-    };
+    const DATABASE_URL = "https://station-meteo-70b8a-default-rtdb.firebaseio.com";
 
-    const app = initializeApp(firebaseConfig);
-    const db = getDatabase(app);
-
+    // 1. Limiter le calendrier strictement au passé et au présent
     const datePicker = document.getElementById('datePicker');
     const todayStr = new Date().toLocaleDateString('en-CA');
-datePicker.max = todayStr;
-datePicker.value = todayStr;
-const rainContainer = document.getElementById('rainContainer');
-for (let i = 0; i < 45; i++) {
-const drop = document.createElement('div');
+    datePicker.max = todayStr;
+    datePicker.value = todayStr;
+
+    // 2. Animation des gouttes de pluie
+    const rainContainer = document.getElementById('rainContainer');
+    for (let i = 0; i < 45; i++) {
+      const drop = document.createElement('div');
 drop.className = 'drop';
 drop.style.left = Math.random() * 100 + 'vw';
 drop.style.animationDuration = (0.5 + Math.random() * 0.7) + 's';
 drop.style.animationDelay = Math.random() * 2 + 's';
 rainContainer.appendChild(drop);
 }
-onValue(ref(db, "station/live"), (snapshot) => {
-const data = snapshot.val();
+// 3. Lecture Temps Réel via API REST Firebase (/station/live.json)
+async function fetchLiveData() {
+try {
+const res = await fetch(${DATABASE_URL}/station/live.json);
+if (!res.ok) throw new Error("Erreur HTTP " + res.status);
+const data = await res.json();
 if (!data) {
 document.getElementById('lastUpdate').innerText = 'En attente de l’ESP8266...';
 return;
@@ -272,10 +271,15 @@ rainStateEl.innerText = 'Temps sec';
 rainStateEl.style.color = '#ffffff';
 rainIconEl.innerText = '☀️';
 }
-}, (error) => {
-console.error("Erreur Firebase :", error);
-document.getElementById('lastUpdate').innerText = 'Erreur de permission Firebase';
-});
+} catch (err) {
+console.error("Erreur lecture Firebase :", err);
+document.getElementById('lastUpdate').innerText = 'Erreur de connexion Firebase';
+}
+}
+// Actualisation toutes les 3 secondes
+fetchLiveData();
+setInterval(fetchLiveData, 3000);
+// 4. Graphique d'historique
 let chartInstance = null;
 function renderChart(records, isMultiDay) {
 const emptyMsg = document.getElementById('emptyMsg');
@@ -303,6 +307,7 @@ document.getElementById('avgTemp').innerText = '-- °C';
 document.getElementById('avgHum').innerText = '-- %';
 document.getElementById('rainCount').innerText = '--';
 }
+if (typeof Chart === 'undefined') return;
 chartInstance = new Chart(ctx, {
 type: 'line',
 data: {
@@ -349,26 +354,31 @@ y1: { position: 'right', min: 0, max: 100, ticks: { color: '#00d2ff' }, grid: { 
 });
 }
 async function fetchHistoryRange(startMs, endMs, isMultiDay) {
-const q = query(
-ref(db, "station/history"),
-orderByChild("timestamp"),
-startAt(startMs),
-endAt(endMs)
-);
-const snap = await get(q);
+try {
+const res = await fetch(${DATABASE_URL}/station/history.json);
+const rawData = await res.json();
 const records = [];
-snap.forEach(child => { records.push(child.val()); });
+if (rawData) {
+Object.values(rawData).forEach(item => {
+if (item && item.timestamp >= startMs && item.timestamp <= endMs) {
+records.push(item);
+}
+});
+}
 records.sort((a, b) => a.timestamp - b.timestamp);
 renderChart(records, isMultiDay);
+} catch (err) {
+console.error("Erreur chargement historique :", err);
 }
-window.switchTab = (tabName, btn) => {
+}
+function switchTab(tabName, btn) {
 document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
 btn.classList.add('active');
 document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
 document.getElementById('tab-' + tabName).classList.add('active');
-if (tabName === 'history') window.loadPeriod('day', document.getElementById('btnDay'));
-};
-window.loadPeriod = (period, btn) => {
+if (tabName === 'history') loadPeriod('day', document.getElementById('btnDay'));
+}
+function loadPeriod(period, btn) {
 document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
 if (btn) btn.classList.add('active');
 const now = Date.now();
@@ -377,8 +387,8 @@ let multiDay = false;
 if (period === 'week') { duration = 7 * 24 * 3600 * 1000; multiDay = true; }
 if (period === 'month') { duration = 30 * 24 * 3600 * 1000; multiDay = true; }
 fetchHistoryRange(now - duration, now, multiDay);
-};
-window.loadSpecificDate = (dateStr) => {
+}
+function loadSpecificDate(dateStr) {
 if (!dateStr) return;
 const selectedStart = new Date(dateStr + "T00:00:00");
 const now = new Date();
@@ -390,4 +400,4 @@ document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active
 const startMs = selectedStart.getTime();
 const endMs = Math.min(new Date(dateStr + "T23:59:59.999").getTime(), Date.now());
 fetchHistoryRange(startMs, endMs, false);
-};
+}
